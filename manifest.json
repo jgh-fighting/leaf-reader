@@ -3,7 +3,7 @@
   "name": "留白阅读",
   "short_name": "留白",
   "version": "2.3.0",
-  "description": "Lunarora 电子书搜索与低存在感阅读工具。",
+  "description": "低存在感摸鱼阅读工具：鹿鸣川搜书与透明阅读浮层。",
   "permissions": [
     "storage",
     "unlimitedStorage",
