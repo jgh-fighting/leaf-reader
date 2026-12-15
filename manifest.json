@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "留白阅读",
   "short_name": "留白",
-  "version": "2.2.6",
+  "version": "2.3.0",
   "description": "Lunarora 电子书搜索与低存在感阅读工具。",
   "permissions": [
     "storage",

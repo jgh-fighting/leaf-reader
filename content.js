@@ -104,8 +104,8 @@
           --muted: rgba(32, 35, 31, 0.66);
           --faint: rgba(32, 35, 31, 0.42);
           --halo: rgba(255, 255, 255, 0.82);
-          --accent: #00a86b;
-          --accent-soft: rgba(0, 168, 107, 0.18);
+          --accent: #3d63ff;
+          --accent-soft: rgba(61, 99, 255, 0.16);
           position: fixed;
           top: auto;
           bottom: 16px;
@@ -147,8 +147,8 @@
           --muted: rgba(243, 242, 236, 0.62);
           --faint: rgba(243, 242, 236, 0.4);
           --halo: rgba(0, 0, 0, 0.78);
-          --accent: #6ff0b8;
-          --accent-soft: rgba(111, 240, 184, 0.18);
+          --accent: #8fa8ff;
+          --accent-soft: rgba(143, 168, 255, 0.18);
         }
 
         .panel.is-visible .reader {
@@ -489,7 +489,7 @@
           padding: 0;
           border: 0;
           border-radius: 0;
-          color: #00a86b;
+          color: #3d63ff;
           background: transparent;
           filter: drop-shadow(0 1px 2px rgba(255, 255, 255, 0.82));
           opacity: 0;
