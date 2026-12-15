@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>留白阅读</title>
+    <link rel="stylesheet" href="popup.css">
+  </head>
+  <body>
+    <main class="app">
+      <header class="topbar">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" class="icon"><path d="M12 7v14"/><path d="M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3z"/></svg>
+          </span>
+          <div class="brand-copy">
+            <h1>留白</h1>
+            <span>MARGIN READER</span>
+          </div>
+        </div>
+        <label class="global-switch" for="readingEnabled">
+          <span>阅读功能</span>
+          <input id="readingEnabled" type="checkbox" checked>
+          <i class="switch" aria-hidden="true"></i>
+        </label>
+      </header>
+
+      <section class="section search-section">
+        <div class="section-heading">
+          <div>
+            <h2>找书</h2>
+            <span id="searchCount" class="section-count">鹿鸣川</span>
+          </div>
+          <button id="openLunaroraBtn" class="text-button lunarora-open" type="button">
+            <svg viewBox="0 0 24 24" class="icon"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>
+            站点
+          </button>
+        </div>
+        <form id="searchForm" class="search-form" role="search">
+          <svg viewBox="0 0 24 24" class="icon search-icon" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <input id="searchInput" type="search" maxlength="80" autocomplete="off" placeholder="书名、作者或主题" aria-label="搜索电子书">
+          <button id="searchBtn" class="search-submit" type="submit" title="搜索" aria-label="搜索">
+            <svg viewBox="0 0 24 24" class="icon"><path d="m9 18 6-6-6-6"/></svg>
+          </button>
+        </form>
+        <div id="searchStatus" class="search-status" hidden></div>
+        <div id="searchResults" class="search-results" aria-live="polite" hidden></div>
+        <div id="sourcePanel" class="source-panel" hidden>
+          <div class="source-heading">
+            <strong id="sourceTitle">尚未选择文件</strong>
+            <span>EPUB</span>
+          </div>
+          <div id="sourceLinks" class="source-links"></div>
+          <button id="sourceFileBtn" class="source-file-button" type="button">
+            <svg viewBox="0 0 24 24" class="icon"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/></svg>
+            选择已下载的 EPUB
+          </button>
+        </div>
+      </section>
+
+      <section class="section library-section" id="librarySection">
+        <div class="section-heading">
+          <div>
+            <h2>书架</h2>
+            <span id="bookCount" class="section-count">0 本</span>
+          </div>
+          <button id="importBtn" class="text-button" type="button">
+            <svg viewBox="0 0 24 24" class="icon"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/></svg>
+            导入
+          </button>
+        </div>
+
+        <div id="libraryList" class="library-list" aria-live="polite"></div>
+
+        <div id="emptyState" class="empty-state">
+          <span class="empty-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" class="icon"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/></svg>
+          </span>
+          <strong>导入一本电子书</strong>
+          <span>TXT、Markdown 或 EPUB</span>
+        </div>
+      </section>
+
+      <section class="section settings-section">
+        <div class="section-heading">
+          <h2>显示</h2>
+          <button id="resetBtn" class="quiet-button" type="button" title="恢复默认设置" aria-label="恢复默认设置">
+            <svg viewBox="0 0 24 24" class="icon"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>
+          </button>
+        </div>
+
+        <div class="setting-row">
+          <span class="setting-label">形态</span>
+          <div class="segmented" id="modeControl" role="group" aria-label="阅读器形态">
+            <button type="button" data-value="window">浮窗</button>
+            <button type="button" data-value="strip" class="is-selected">底栏</button>
+          </div>
+        </div>
+
+        <div class="setting-row" id="sideRow">
+          <span class="setting-label">位置</span>
+          <div class="segmented" id="sideControl" role="group" aria-label="阅读位置">
+            <button type="button" data-value="left">左下</button>
+            <button type="button" data-value="right">右下</button>
+          </div>
+        </div>
+
+        <div class="setting-row">
+          <span class="setting-label">主题</span>
+          <div class="segmented compact" id="themeControl" role="group" aria-label="阅读主题">
+            <button type="button" data-value="auto">自动</button>
+            <button type="button" data-value="paper">纸面</button>
+            <button type="button" data-value="ink">墨色</button>
+          </div>
+        </div>
+
+        <label class="range-row" for="readerWidth">
+          <span class="range-label">行宽 <output id="widthValue">720px</output></span>
+          <input id="readerWidth" type="range" min="320" max="1200" step="1" value="720">
+        </label>
+
+        <label class="range-row" for="readerHeight">
+          <span class="range-label">高度 <output id="heightValue">138px</output></span>
+          <input id="readerHeight" type="range" min="110" max="820" step="1" value="138">
+        </label>
+
+        <label class="range-row" for="fontSize">
+          <span class="range-label">字号 <output id="fontSizeValue">15</output></span>
+          <input id="fontSize" type="range" min="14" max="22" step="1" value="15">
+        </label>
+
+        <label class="range-row" for="opacity">
+          <span class="range-label">不透明度 <output id="opacityValue">94%</output></span>
+          <input id="opacity" type="range" min="45" max="100" step="1" value="76">
+        </label>
+      </section>
+
+      <footer class="footer">
+        <span class="shortcut-hint">
+          <svg viewBox="0 0 24 24" class="icon"><rect width="20" height="16" x="2" y="4" rx="2"/><path d="M6 8h.01M10 8h.01M14 8h.01M18 8h.01M6 12h.01M10 12h.01M14 12h.01M18 12h.01M8 16h8"/></svg>
+          <kbd>Alt</kbd><span>+</span><kbd>Shift</kbd><span>+</span><kbd>R</kbd>
+        </span>
+        <button id="shortcutBtn" class="quiet-button" type="button">快捷键</button>
+      </footer>
+    </main>
+
+    <input id="fileInput" type="file" accept=".txt,.text,.md,.markdown,.epub,text/plain,application/epub+zip" hidden>
+    <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+    <script src="vendor/jszip.min.js"></script>
+    <script src="book-parser.js"></script>
+    <script src="popup.js"></script>
+  </body>
+</html>
