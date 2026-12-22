@@ -590,13 +590,14 @@ async function importFile(file) {
     const nextLibrary = [meta, ...state.library];
     state.library = nextLibrary;
     state.activeBookId = id;
-    state.progress.set(id, { chapter: 0, scrollRatio: 0 });
+    const initialProgress = { chapter: 0, scrollRatio: 0, revision: 0, updatedAt: Date.now(), writerId: "" };
+    state.progress.set(id, initialProgress);
     if (matchesPending) {
       state.pendingBook = null;
     }
     await chrome.storage.local.set({
       [`book:${id}`]: book,
-      [`progress:${id}`]: { chapter: 0, scrollRatio: 0 },
+      [`progress:${id}`]: initialProgress,
       library: nextLibrary,
       activeBookId: id,
       pendingBook: state.pendingBook

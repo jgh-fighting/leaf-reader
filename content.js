@@ -50,7 +50,13 @@
     miniDrag: null,
     noticeTimer: null,
     loadToken: 0,
-    lastProgressWriteAt: 0,
+    instanceId: `reader-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`,
+    progressRevision: 0,
+    progressUpdatedAt: 0,
+    progressDirty: false,
+    progressWriteSeq: 0,
+    progressWrites: new Set(),
+    progressApplyToken: 0,
     syncingProgress: false,
     chapterTurnBusy: false
   };
@@ -922,21 +928,71 @@
     });
   }
 
-  async function persistProgress(ratioOverride) {
+  function clampScrollRatio(value) {
+    return Math.max(0, Math.min(1, Number(value) || 0));
+  }
+
+  function normalizeProgress(progress = {}) {
+    return {
+      chapter: Math.max(0, Math.trunc(Number(progress.chapter) || 0)),
+      scrollRatio: clampScrollRatio(progress.scrollRatio),
+      revision: Math.max(0, Number(progress.revision) || 0),
+      updatedAt: Math.max(0, Number(progress.updatedAt) || 0),
+      writerId: typeof progress.writerId === "string" ? progress.writerId : ""
+    };
+  }
+
+  function isNewerProgress(progress) {
+    return progress.revision > state.progressRevision
+      || (progress.revision === state.progressRevision && progress.updatedAt > state.progressUpdatedAt);
+  }
+
+  async function persistProgress(ratioOverride, { snap = true } = {}) {
+    window.clearTimeout(state.saveTimer);
+    state.saveTimer = null;
     if (!state.book?.id) {
-      return;
+      state.progressDirty = false;
+      return null;
     }
-    const ratio = Number.isFinite(ratioOverride) ? ratioOverride : getScrollRatio();
-    state.scrollRatio = Math.max(0, Math.min(1, ratio));
-    const progressKey = `progress:${state.book.id}`;
-    state.lastProgressWriteAt = Date.now();
-    await chrome.storage.local.set({
-      [progressKey]: {
-        chapter: state.chapterIndex,
-        scrollRatio: state.scrollRatio,
-        updatedAt: Date.now()
+    if (Number.isFinite(ratioOverride)) {
+      state.scrollRatio = clampScrollRatio(ratioOverride);
+    }
+    if (snap && !document.hidden) {
+      snapScrollToLine();
+    }
+    const bookId = state.book.id;
+    const writeSeq = ++state.progressWriteSeq;
+    state.progressDirty = false;
+    const writeTask = (async () => {
+      try {
+        const response = await chrome.runtime.sendMessage({
+          type: "SAVE_PROGRESS",
+          bookId,
+          chapter: state.chapterIndex,
+          scrollRatio: state.scrollRatio,
+          writerId: state.instanceId
+        });
+        if (!response?.ok || !response.progress) {
+          throw new Error(response?.error || "保存进度失败");
+        }
+        if (state.book?.id === bookId) {
+          state.progressRevision = Math.max(state.progressRevision, Number(response.progress.revision) || 0);
+          state.progressUpdatedAt = Math.max(state.progressUpdatedAt, Number(response.progress.updatedAt) || 0);
+        }
+        return response.progress;
+      } catch (error) {
+        if (writeSeq === state.progressWriteSeq && state.book?.id === bookId) {
+          state.progressDirty = true;
+        }
+        throw error;
       }
-    });
+    })();
+    state.progressWrites.add(writeTask);
+    try {
+      return await writeTask;
+    } finally {
+      state.progressWrites.delete(writeTask);
+    }
   }
 
   function focusReadingPage() {
@@ -954,9 +1010,9 @@
   }
 
   function queueProgressSave(delay = 160) {
+    state.progressDirty = true;
     window.clearTimeout(state.saveTimer);
     state.saveTimer = window.setTimeout(() => {
-      snapScrollToLine();
       persistProgress(state.scrollRatio).catch(() => {});
     }, delay);
   }
@@ -966,6 +1022,7 @@
       return;
     }
     state.scrollRatio = getScrollRatio();
+    state.progressDirty = true;
     updateProgressUI();
     queueProgressSave(170);
   }
@@ -1009,29 +1066,47 @@
       return false;
     }
 
-    const progress = stored[progressKey] || {};
+    const progress = normalizeProgress(stored[progressKey] || {});
     const chapters = book.chapters;
     state.book = book;
     state.meta = (stored.library || []).find((item) => item.id === targetId) || null;
     state.chapterIndex = Math.max(0, Math.min(chapters.length - 1, Number(progress.chapter) || 0));
-    state.scrollRatio = Math.max(0, Math.min(1, Number(progress.scrollRatio) || 0));
+    state.scrollRatio = progress.scrollRatio;
+    state.progressRevision = progress.revision;
+    state.progressUpdatedAt = progress.updatedAt;
+    state.progressDirty = false;
     return true;
   }
 
-  function applyProgress(progress, preserveChapter = false) {
+  function applyProgress(progress) {
     if (!state.book || !state.shadow) {
       return;
     }
     const chapters = state.book.chapters;
+    const nextChapter = Math.max(0, Math.min(chapters.length - 1, Number(progress.chapter) || 0));
+    const chapterChanged = nextChapter !== state.chapterIndex;
+    const applyToken = ++state.progressApplyToken;
     state.syncingProgress = true;
-    if (!preserveChapter) {
-      state.chapterIndex = Math.max(0, Math.min(chapters.length - 1, Number(progress.chapter) || 0));
+    state.chapterIndex = nextChapter;
+    state.scrollRatio = clampScrollRatio(progress.scrollRatio);
+    if (chapterChanged) {
+      renderChapter(state.scrollRatio);
+      requestAnimationFrame(() => {
+        if (state.progressApplyToken === applyToken) {
+          state.syncingProgress = false;
+        }
+      });
+    } else {
+      updateProgressUI();
+      const metrics = fitPageToLines();
+      if (metrics.page && metrics.page.clientHeight > 0) {
+        metrics.page.scrollTop = metrics.maxScroll > 0 ? metrics.maxScroll * state.scrollRatio : 0;
+        snapScrollToLine();
+      }
+      if (state.progressApplyToken === applyToken) {
+        state.syncingProgress = false;
+      }
     }
-    state.scrollRatio = Math.max(0, Math.min(1, Number(progress.scrollRatio) || 0));
-    renderChapter(state.scrollRatio);
-    window.setTimeout(() => {
-      state.syncingProgress = false;
-    }, 320);
   }
 
   function openReader(persistVisible = true) {
@@ -1090,14 +1165,16 @@
 
   function closeReader(persistVisible = true) {
     const wasOpen = state.isOpen;
+    const shouldPersist = wasOpen && state.progressDirty;
     const ratio = wasOpen ? getScrollRatio() : state.scrollRatio;
     state.isOpen = false;
     blurReaderFocus();
     state.syncingProgress = true;
     window.clearTimeout(state.saveTimer);
+    state.saveTimer = null;
     syncVisualState();
-    if (wasOpen) {
-      persistProgress(ratio).catch(() => {});
+    if (shouldPersist) {
+      persistProgress(ratio, { snap: false }).catch(() => {});
     }
     if (persistVisible) {
       chrome.storage.local.set({ readerVisible: false }).catch(() => {});
@@ -1111,11 +1188,14 @@
     if (!state.isOpen || state.settings.minimized) {
       return;
     }
+    const shouldPersist = state.progressDirty;
     const ratio = getScrollRatio();
     blurReaderFocus();
     state.settings = normalizeSettings({ ...state.settings, minimized: true });
     applySettings();
-    persistProgress(ratio).catch(() => {});
+    if (shouldPersist) {
+      persistProgress(ratio, { snap: false }).catch(() => {});
+    }
     await saveSettings().catch(() => {});
   }
 
@@ -1157,12 +1237,11 @@
     }
     state.chapterTurnBusy = true;
     try {
-      state.scrollRatio = getScrollRatio();
-      await persistProgress().catch(() => {});
       state.chapterIndex = nextIndex;
       state.scrollRatio = fromScroll && offset < 0 ? 1 : 0;
+      state.progressDirty = true;
       renderChapter(state.scrollRatio);
-      persistProgress(state.scrollRatio).catch(() => {});
+      await persistProgress(state.scrollRatio, { snap: false }).catch(() => {});
       return true;
     } finally {
       window.setTimeout(() => {
@@ -1711,7 +1790,55 @@
     }, 120);
   });
 
+  async function syncProgressFromGlobal() {
+    if (state.progressWrites.size) {
+      await Promise.allSettled([...state.progressWrites]);
+    }
+    if (!state.book?.id) {
+      await syncGlobalReader();
+      return;
+    }
+    const bookId = state.book.id;
+    const progressKey = `progress:${bookId}`;
+    const [context, stored] = await Promise.all([
+      chrome.storage.local.get(["activeBookId", "readerVisible"]),
+      chrome.storage.local.get(progressKey)
+    ]);
+    if (state.book?.id !== bookId) {
+      return;
+    }
+    if (
+      state.settings.enabled === false
+      || context.readerVisible !== true
+      || context.activeBookId !== bookId
+    ) {
+      await syncGlobalReader();
+      return;
+    }
+    const progress = normalizeProgress(stored[progressKey] || {});
+    const isNewer = isNewerProgress(progress);
+    if (isNewer) {
+      state.progressRevision = progress.revision;
+      state.progressUpdatedAt = progress.updatedAt;
+    }
+    if (
+      state.isOpen
+      && !state.progressDirty
+      && state.progressWrites.size === 0
+      && progress.writerId !== state.instanceId
+      && (isNewer || progress.revision === state.progressRevision)
+    ) {
+      applyProgress(progress);
+    }
+  }
+
   async function syncGlobalReader() {
+    if (state.progressDirty && state.book?.id) {
+      await persistProgress(state.scrollRatio, { snap: false }).catch(() => {});
+    }
+    if (state.progressWrites.size) {
+      await Promise.allSettled([...state.progressWrites]);
+    }
     const [context, persistedSettings] = await Promise.all([
       chrome.storage.local.get(["activeBookId", "readerVisible"]),
       readPersistedSettings()
@@ -1796,16 +1923,43 @@
     if (state.book?.id) {
       const progressKey = `progress:${state.book.id}`;
       const progress = changes[progressKey]?.newValue;
-      if (progress && state.isOpen && Date.now() - state.lastProgressWriteAt > 650) {
-        const chapterChanged = Number(progress.chapter) !== state.chapterIndex;
-        applyProgress(progress, !chapterChanged);
+      if (progress) {
+        const normalized = normalizeProgress(progress);
+        if (isNewerProgress(normalized)) {
+          state.progressRevision = normalized.revision;
+          state.progressUpdatedAt = normalized.updatedAt;
+          if (
+            state.isOpen
+            && !state.progressDirty
+            && state.progressWrites.size === 0
+            && normalized.writerId !== state.instanceId
+          ) {
+            applyProgress(normalized);
+          }
+        }
       }
     }
   });
 
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) {
+      if (state.progressDirty && state.book?.id) {
+        persistProgress(state.scrollRatio, { snap: false }).catch(() => {});
+      }
+      return;
+    }
+    syncProgressFromGlobal().catch(() => {});
+  });
+
+  window.addEventListener("focus", () => {
+    if (!document.hidden) {
+      syncProgressFromGlobal().catch(() => {});
+    }
+  });
+
   window.addEventListener("pagehide", () => {
-    if (state.isOpen) {
-      persistProgress().catch(() => {});
+    if (state.isOpen && state.progressDirty) {
+      persistProgress(state.scrollRatio, { snap: false }).catch(() => {});
     }
   });
 

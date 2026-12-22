@@ -40,6 +40,50 @@ async function restoreSettings() {
   return settings;
 }
 
+let progressWriteQueue = Promise.resolve();
+
+function buildProgressRecord(payload, current = {}) {
+  const bookId = typeof payload?.bookId === "string" ? payload.bookId.trim() : "";
+  if (!bookId || bookId.length > 256) {
+    throw new Error("无效的书籍 ID");
+  }
+  const chapter = Math.max(0, Math.trunc(Number(payload.chapter) || 0));
+  const scrollRatio = Math.max(0, Math.min(1, Number(payload.scrollRatio) || 0));
+  const currentRevision = Math.max(0, Number(current?.revision) || 0);
+  return {
+    key: `progress:${bookId}`,
+    progress: {
+      chapter,
+      scrollRatio,
+      revision: currentRevision + 1,
+      updatedAt: Date.now(),
+      writerId: typeof payload.writerId === "string" ? payload.writerId.slice(0, 128) : ""
+    }
+  };
+}
+
+async function commitProgress(payload) {
+  const initial = buildProgressRecord(payload);
+  const stored = await chrome.storage.local.get(initial.key);
+  const next = buildProgressRecord(payload, stored[initial.key]);
+  await chrome.storage.local.set({ [next.key]: next.progress });
+  return next.progress;
+}
+
+chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+  if (message?.type !== "SAVE_PROGRESS") {
+    return false;
+  }
+  const operation = progressWriteQueue
+    .catch(() => {})
+    .then(() => commitProgress(message));
+  progressWriteQueue = operation.catch(() => {});
+  operation
+    .then((progress) => sendResponse({ ok: true, progress }))
+    .catch((error) => sendResponse({ ok: false, error: error?.message || "保存进度失败" }));
+  return true;
+});
+
 chrome.runtime.onInstalled.addListener(async () => {
   await chrome.storage.local.remove(["wereadLive", "activeSource"]);
   await restoreSettings();
