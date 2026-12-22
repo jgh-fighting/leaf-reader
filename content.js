@@ -38,10 +38,12 @@
     book: null,
     meta: null,
     chapterIndex: 0,
+    lineIndex: null,
     scrollRatio: 0,
     saveTimer: null,
     resizeTimer: null,
     isSnappingScroll: false,
+    snapTimer: null,
     wheelAccumulator: 0,
     lastWheelDirection: 0,
     lastChapterTurnAt: 0,
@@ -730,17 +732,16 @@
     syncVisualState();
 
     if (state.book && state.isOpen) {
-      const expectedRatio = state.scrollRatio;
+      const expectedPosition = {
+        lineIndex: state.lineIndex,
+        scrollRatio: state.scrollRatio
+      };
       requestAnimationFrame(() => {
         if (!state.book || !state.isOpen || !state.reader) {
           return;
         }
         state.syncingProgress = true;
-        const metrics = fitPageToLines();
-        if (metrics.page && metrics.maxScroll >= 0) {
-          metrics.page.scrollTop = metrics.maxScroll * expectedRatio;
-          snapScrollToLine();
-        }
+        restoreReadingPosition(expectedPosition);
         window.setTimeout(() => {
           state.syncingProgress = false;
         }, 120);
@@ -816,15 +817,6 @@
     state.panel.classList.toggle("is-minimized", state.isOpen && enabled && minimized);
   }
 
-  function getScrollRatio() {
-    const page = state.shadow?.querySelector(".reading-page");
-    if (!page) {
-      return 0;
-    }
-    const scrollable = page.scrollHeight - page.clientHeight;
-    return scrollable > 2 ? Math.max(0, Math.min(1, page.scrollTop / scrollable)) : 0;
-  }
-
   function fitPageToLines() {
     const page = state.shadow?.querySelector(".reading-page");
     const body = state.shadow?.querySelector(".reading-body");
@@ -857,6 +849,55 @@
     };
   }
 
+  function clampScrollRatio(value) {
+    return Math.max(0, Math.min(1, Number(value) || 0));
+  }
+
+  function normalizeLineIndex(value) {
+    const raw = value;
+    if (raw === undefined || raw === null || raw === "" || !Number.isFinite(Number(raw))) {
+      return null;
+    }
+    return Math.max(0, Math.min(10000000, Math.trunc(Number(raw))));
+  }
+
+  function getLineIndexFromScroll(metrics, scrollTop = metrics.page?.scrollTop || 0) {
+    if (!metrics.page || metrics.lineHeight <= 0) {
+      return normalizeLineIndex(state.lineIndex);
+    }
+    const top = Math.max(0, Number(scrollTop) || 0);
+    if (metrics.maxScroll > 0 && metrics.maxScroll - top <= 2) {
+      return Math.ceil(metrics.maxScroll / metrics.lineHeight);
+    }
+    if (top <= 0.5) {
+      return 0;
+    }
+    return Math.round(top / metrics.lineHeight);
+  }
+
+  function captureScrollProgress() {
+    const page = state.shadow?.querySelector(".reading-page");
+    const body = state.shadow?.querySelector(".reading-body");
+    if (!page || !body || page.clientHeight <= 0) {
+      return {
+        lineIndex: normalizeLineIndex(state.lineIndex),
+        scrollRatio: clampScrollRatio(state.scrollRatio)
+      };
+    }
+    const lineHeight = Number.parseFloat(getComputedStyle(body).lineHeight);
+    const maxScroll = Math.max(0, page.scrollHeight - page.clientHeight);
+    const metrics = { page, lineHeight, maxScroll };
+    const lineIndex = getLineIndexFromScroll(metrics, page.scrollTop);
+    if (lineIndex !== null) {
+      state.lineIndex = lineIndex;
+    }
+    state.scrollRatio = maxScroll > 2 ? clampScrollRatio(page.scrollTop / maxScroll) : 0;
+    return {
+      lineIndex: normalizeLineIndex(state.lineIndex),
+      scrollRatio: state.scrollRatio
+    };
+  }
+
   function snapScrollToLine() {
     const metrics = fitPageToLines();
     if (!metrics.page || metrics.lineHeight <= 0) {
@@ -875,11 +916,39 @@
     if (Math.abs(metrics.page.scrollTop - target) > 0.5) {
       metrics.page.scrollTop = target;
     }
+    state.lineIndex = getLineIndexFromScroll(metrics, target);
     state.scrollRatio = metrics.maxScroll > 0 ? target / metrics.maxScroll : 0;
     updateProgressUI();
-    window.setTimeout(() => {
+    window.clearTimeout(state.snapTimer);
+    state.snapTimer = window.setTimeout(() => {
       state.isSnappingScroll = false;
+      state.snapTimer = null;
     }, 60);
+    return metrics;
+  }
+
+  function restoreReadingPosition(position = {}) {
+    const metrics = fitPageToLines();
+    if (!metrics.page || metrics.page.clientHeight <= 0) {
+      return metrics;
+    }
+    const requestedLine = normalizeLineIndex(position.lineIndex);
+    const fallbackRatio = clampScrollRatio(position.scrollRatio ?? state.scrollRatio);
+    state.lineIndex = requestedLine;
+    state.scrollRatio = fallbackRatio;
+    let target = metrics.maxScroll * fallbackRatio;
+    if (requestedLine !== null && metrics.lineHeight > 0) {
+      target = requestedLine * metrics.lineHeight;
+    }
+    target = Math.min(metrics.maxScroll, Math.max(0, target));
+    if (Math.abs(metrics.page.scrollTop - target) > 0.5) {
+      metrics.page.scrollTop = target;
+    }
+    if (metrics.lineHeight > 0) {
+      return snapScrollToLine();
+    }
+    captureScrollProgress();
+    updateProgressUI();
     return metrics;
   }
 
@@ -898,7 +967,7 @@
     state.shadow.querySelector('[data-action="next"]').disabled = state.chapterIndex >= count - 1;
   }
 
-  function renderChapter(progressRatio = 0) {
+  function renderChapter(progress = { lineIndex: state.lineIndex, scrollRatio: state.scrollRatio }) {
     if (!state.reader || !state.book) {
       return;
     }
@@ -915,26 +984,30 @@
     const page = state.shadow.querySelector(".reading-page");
     page.scrollTop = 0;
     fitPageToLines();
-    state.scrollRatio = Math.max(0, Math.min(1, progressRatio || 0));
+    state.lineIndex = normalizeLineIndex(progress?.lineIndex);
+    state.scrollRatio = clampScrollRatio(progress?.scrollRatio ?? 0);
+    const requestedPosition = {
+      lineIndex: state.lineIndex,
+      scrollRatio: state.scrollRatio
+    };
     updateProgressUI();
+    restoreReadingPosition(requestedPosition);
 
     requestAnimationFrame(() => {
       if (!state.reader || !state.book || !page.isConnected) {
         return;
       }
-      const metrics = fitPageToLines();
-      metrics.page.scrollTop = metrics.maxScroll > 0 ? metrics.maxScroll * state.scrollRatio : 0;
-      snapScrollToLine();
+      restoreReadingPosition({
+        lineIndex: state.lineIndex,
+        scrollRatio: state.scrollRatio
+      });
     });
-  }
-
-  function clampScrollRatio(value) {
-    return Math.max(0, Math.min(1, Number(value) || 0));
   }
 
   function normalizeProgress(progress = {}) {
     return {
       chapter: Math.max(0, Math.trunc(Number(progress.chapter) || 0)),
+      lineIndex: normalizeLineIndex(progress.lineIndex),
       scrollRatio: clampScrollRatio(progress.scrollRatio),
       revision: Math.max(0, Number(progress.revision) || 0),
       updatedAt: Math.max(0, Number(progress.updatedAt) || 0),
@@ -947,20 +1020,25 @@
       || (progress.revision === state.progressRevision && progress.updatedAt > state.progressUpdatedAt);
   }
 
-  async function persistProgress(ratioOverride, { snap = true } = {}) {
+  async function persistProgress({ snap = true, position = null } = {}) {
     window.clearTimeout(state.saveTimer);
     state.saveTimer = null;
     if (!state.book?.id) {
       state.progressDirty = false;
       return null;
     }
-    if (Number.isFinite(ratioOverride)) {
-      state.scrollRatio = clampScrollRatio(ratioOverride);
-    }
-    if (snap && !document.hidden) {
+    if (position) {
+      state.lineIndex = normalizeLineIndex(position.lineIndex);
+      state.scrollRatio = clampScrollRatio(position.scrollRatio ?? state.scrollRatio);
+    } else if (snap && !document.hidden) {
       snapScrollToLine();
+    } else {
+      captureScrollProgress();
     }
     const bookId = state.book.id;
+    const lineIndex = normalizeLineIndex(state.lineIndex);
+    const scrollRatio = clampScrollRatio(state.scrollRatio);
+    const chapter = state.chapterIndex;
     const writeSeq = ++state.progressWriteSeq;
     state.progressDirty = false;
     const writeTask = (async () => {
@@ -968,8 +1046,9 @@
         const response = await chrome.runtime.sendMessage({
           type: "SAVE_PROGRESS",
           bookId,
-          chapter: state.chapterIndex,
-          scrollRatio: state.scrollRatio,
+          chapter,
+          lineIndex,
+          scrollRatio,
           writerId: state.instanceId
         });
         if (!response?.ok || !response.progress) {
@@ -1013,7 +1092,7 @@
     state.progressDirty = true;
     window.clearTimeout(state.saveTimer);
     state.saveTimer = window.setTimeout(() => {
-      persistProgress(state.scrollRatio).catch(() => {});
+      persistProgress().catch(() => {});
     }, delay);
   }
 
@@ -1021,7 +1100,7 @@
     if (state.syncingProgress || state.isSnappingScroll) {
       return;
     }
-    state.scrollRatio = getScrollRatio();
+    captureScrollProgress();
     state.progressDirty = true;
     updateProgressUI();
     queueProgressSave(170);
@@ -1071,6 +1150,7 @@
     state.book = book;
     state.meta = (stored.library || []).find((item) => item.id === targetId) || null;
     state.chapterIndex = Math.max(0, Math.min(chapters.length - 1, Number(progress.chapter) || 0));
+    state.lineIndex = progress.lineIndex;
     state.scrollRatio = progress.scrollRatio;
     state.progressRevision = progress.revision;
     state.progressUpdatedAt = progress.updatedAt;
@@ -1088,9 +1168,10 @@
     const applyToken = ++state.progressApplyToken;
     state.syncingProgress = true;
     state.chapterIndex = nextChapter;
+    state.lineIndex = normalizeLineIndex(progress.lineIndex);
     state.scrollRatio = clampScrollRatio(progress.scrollRatio);
     if (chapterChanged) {
-      renderChapter(state.scrollRatio);
+      renderChapter(progress);
       requestAnimationFrame(() => {
         if (state.progressApplyToken === applyToken) {
           state.syncingProgress = false;
@@ -1098,11 +1179,7 @@
       });
     } else {
       updateProgressUI();
-      const metrics = fitPageToLines();
-      if (metrics.page && metrics.page.clientHeight > 0) {
-        metrics.page.scrollTop = metrics.maxScroll > 0 ? metrics.maxScroll * state.scrollRatio : 0;
-        snapScrollToLine();
-      }
+      restoreReadingPosition(progress);
       if (state.progressApplyToken === applyToken) {
         state.syncingProgress = false;
       }
@@ -1125,7 +1202,7 @@
       return;
     }
     state.syncingProgress = true;
-    renderChapter(state.scrollRatio);
+    renderChapter({ lineIndex: state.lineIndex, scrollRatio: state.scrollRatio });
     focusReadingPage();
     window.setTimeout(() => {
       if (!state.isOpen) {
@@ -1134,9 +1211,7 @@
       }
       const page = state.shadow?.querySelector(".reading-page");
       if (page) {
-        const metrics = fitPageToLines();
-        metrics.page.scrollTop = metrics.maxScroll > 0 ? metrics.maxScroll * state.scrollRatio : 0;
-        snapScrollToLine();
+        restoreReadingPosition({ lineIndex: state.lineIndex, scrollRatio: state.scrollRatio });
       }
       window.setTimeout(() => {
         state.syncingProgress = false;
@@ -1166,7 +1241,9 @@
   function closeReader(persistVisible = true) {
     const wasOpen = state.isOpen;
     const shouldPersist = wasOpen && state.progressDirty;
-    const ratio = wasOpen ? getScrollRatio() : state.scrollRatio;
+    const position = wasOpen
+      ? captureScrollProgress()
+      : { lineIndex: state.lineIndex, scrollRatio: state.scrollRatio };
     state.isOpen = false;
     blurReaderFocus();
     state.syncingProgress = true;
@@ -1174,7 +1251,7 @@
     state.saveTimer = null;
     syncVisualState();
     if (shouldPersist) {
-      persistProgress(ratio, { snap: false }).catch(() => {});
+      persistProgress({ snap: false, position }).catch(() => {});
     }
     if (persistVisible) {
       chrome.storage.local.set({ readerVisible: false }).catch(() => {});
@@ -1189,12 +1266,12 @@
       return;
     }
     const shouldPersist = state.progressDirty;
-    const ratio = getScrollRatio();
+    const position = captureScrollProgress();
     blurReaderFocus();
     state.settings = normalizeSettings({ ...state.settings, minimized: true });
     applySettings();
     if (shouldPersist) {
-      persistProgress(ratio, { snap: false }).catch(() => {});
+      persistProgress({ snap: false, position }).catch(() => {});
     }
     await saveSettings().catch(() => {});
   }
@@ -1210,16 +1287,14 @@
     state.settings = normalizeSettings({ ...state.settings, minimized: false });
     applySettings();
     state.syncingProgress = true;
-    renderChapter(state.scrollRatio);
+    renderChapter({ lineIndex: state.lineIndex, scrollRatio: state.scrollRatio });
     focusReadingPage();
     window.setTimeout(() => {
       if (!state.isOpen || state.settings.minimized) {
         state.syncingProgress = false;
         return;
       }
-      const metrics = fitPageToLines();
-      metrics.page.scrollTop = metrics.maxScroll > 0 ? metrics.maxScroll * state.scrollRatio : 0;
-      snapScrollToLine();
+      restoreReadingPosition({ lineIndex: state.lineIndex, scrollRatio: state.scrollRatio });
       window.setTimeout(() => {
         state.syncingProgress = false;
       }, 180);
@@ -1238,10 +1313,16 @@
     state.chapterTurnBusy = true;
     try {
       state.chapterIndex = nextIndex;
-      state.scrollRatio = fromScroll && offset < 0 ? 1 : 0;
+      const targetPosition = {
+        lineIndex: fromScroll && offset < 0 ? null : 0,
+        scrollRatio: fromScroll && offset < 0 ? 1 : 0
+      };
       state.progressDirty = true;
-      renderChapter(state.scrollRatio);
-      await persistProgress(state.scrollRatio, { snap: false }).catch(() => {});
+      renderChapter(targetPosition);
+      await persistProgress({
+        snap: false,
+        position: { lineIndex: state.lineIndex, scrollRatio: state.scrollRatio }
+      }).catch(() => {});
       return true;
     } finally {
       window.setTimeout(() => {
@@ -1556,6 +1637,7 @@
       height: rect.height,
       left: rect.left,
       top: rect.top,
+      position: captureScrollProgress(),
       moved: false,
       handle
     };
@@ -1580,7 +1662,6 @@
     const maxHeight = Math.max(minHeight, Math.min(820, innerHeight - drag.top - margin));
     const width = Math.max(minWidth, Math.min(maxWidth, drag.width + deltaX));
     const height = Math.max(minHeight, Math.min(maxHeight, drag.height + deltaY));
-    const ratio = state.scrollRatio;
     state.reader.dataset.positionMode = "free";
     state.reader.style.left = `${drag.left}px`;
     state.reader.style.top = `${drag.top}px`;
@@ -1589,9 +1670,7 @@
     state.reader.style.width = `${width}px`;
     state.reader.style.height = `${height}px`;
     state.syncingProgress = true;
-    const metrics = fitPageToLines();
-    metrics.page.scrollTop = metrics.maxScroll * ratio;
-    snapScrollToLine();
+    restoreReadingPosition(drag.position);
     window.setTimeout(() => {
       if (!state.resizeDrag) {
         state.syncingProgress = false;
@@ -1773,7 +1852,10 @@
     if (!state.isOpen || !state.book) {
       return;
     }
-    const ratio = state.scrollRatio;
+    const position = {
+      lineIndex: normalizeLineIndex(state.lineIndex),
+      scrollRatio: clampScrollRatio(state.scrollRatio)
+    };
     window.clearTimeout(state.resizeTimer);
     state.resizeTimer = window.setTimeout(() => {
       if (!state.isOpen || !state.book) {
@@ -1781,9 +1863,7 @@
       }
       applySettings();
       state.syncingProgress = true;
-      const metrics = fitPageToLines();
-      metrics.page.scrollTop = metrics.maxScroll * ratio;
-      snapScrollToLine();
+      restoreReadingPosition(position);
       window.setTimeout(() => {
         state.syncingProgress = false;
       }, 140);
@@ -1834,7 +1914,7 @@
 
   async function syncGlobalReader() {
     if (state.progressDirty && state.book?.id) {
-      await persistProgress(state.scrollRatio, { snap: false }).catch(() => {});
+      await persistProgress({ snap: false }).catch(() => {});
     }
     if (state.progressWrites.size) {
       await Promise.allSettled([...state.progressWrites]);
@@ -1866,7 +1946,7 @@
       return false;
     }
     if (state.isOpen) {
-      renderChapter(state.scrollRatio);
+      renderChapter({ lineIndex: state.lineIndex, scrollRatio: state.scrollRatio });
     } else {
       openReader(false);
     }
@@ -1944,7 +2024,7 @@
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) {
       if (state.progressDirty && state.book?.id) {
-        persistProgress(state.scrollRatio, { snap: false }).catch(() => {});
+        persistProgress({ snap: false }).catch(() => {});
       }
       return;
     }
@@ -1959,7 +2039,7 @@
 
   window.addEventListener("pagehide", () => {
     if (state.isOpen && state.progressDirty) {
-      persistProgress(state.scrollRatio, { snap: false }).catch(() => {});
+      persistProgress({ snap: false }).catch(() => {});
     }
   });
 

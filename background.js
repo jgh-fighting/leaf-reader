@@ -49,11 +49,20 @@ function buildProgressRecord(payload, current = {}) {
   }
   const chapter = Math.max(0, Math.trunc(Number(payload.chapter) || 0));
   const scrollRatio = Math.max(0, Math.min(1, Number(payload.scrollRatio) || 0));
+  const rawLineIndex = payload.lineIndex;
+  const hasLineIndex = rawLineIndex !== undefined
+    && rawLineIndex !== null
+    && rawLineIndex !== ""
+    && Number.isFinite(Number(rawLineIndex));
+  const lineIndex = hasLineIndex
+    ? Math.max(0, Math.min(10000000, Math.trunc(Number(rawLineIndex))))
+    : null;
   const currentRevision = Math.max(0, Number(current?.revision) || 0);
   return {
     key: `progress:${bookId}`,
     progress: {
       chapter,
+      lineIndex,
       scrollRatio,
       revision: currentRevision + 1,
       updatedAt: Date.now(),

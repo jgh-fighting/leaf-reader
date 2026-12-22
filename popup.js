@@ -590,7 +590,7 @@ async function importFile(file) {
     const nextLibrary = [meta, ...state.library];
     state.library = nextLibrary;
     state.activeBookId = id;
-    const initialProgress = { chapter: 0, scrollRatio: 0, revision: 0, updatedAt: Date.now(), writerId: "" };
+    const initialProgress = { chapter: 0, lineIndex: 0, scrollRatio: 0, revision: 0, updatedAt: Date.now(), writerId: "" };
     state.progress.set(id, initialProgress);
     if (matchesPending) {
       state.pendingBook = null;
