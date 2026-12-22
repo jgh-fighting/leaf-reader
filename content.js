@@ -51,7 +51,8 @@
     noticeTimer: null,
     loadToken: 0,
     lastProgressWriteAt: 0,
-    syncingProgress: false
+    syncingProgress: false,
+    chapterTurnBusy: false
   };
 
   function icon(name, className = "icon") {
@@ -295,6 +296,11 @@
           padding: 0 13px 0 10px;
           overscroll-behavior: contain;
           scrollbar-width: none;
+        }
+
+        .reading-page:focus,
+        .reading-page:focus-visible {
+          outline: none;
         }
 
         .reading-page::-webkit-scrollbar {
@@ -850,7 +856,14 @@
     if (!metrics.page || metrics.lineHeight <= 0) {
       return metrics;
     }
+    const wasAtBottom = metrics.maxScroll - metrics.page.scrollTop <= 2;
+    const wasAtTop = metrics.page.scrollTop <= 0.5;
     let target = Math.round(metrics.page.scrollTop / metrics.lineHeight) * metrics.lineHeight;
+    if (wasAtBottom) {
+      target = metrics.maxScroll;
+    } else if (wasAtTop) {
+      target = 0;
+    }
     target = Math.min(metrics.maxScroll, Math.max(0, target));
     state.isSnappingScroll = true;
     if (Math.abs(metrics.page.scrollTop - target) > 0.5) {
@@ -926,17 +939,35 @@
     });
   }
 
+  function focusReadingPage() {
+    const page = state.shadow?.querySelector(".reading-page") || state.reader;
+    if (page && typeof page.focus === "function") {
+      page.focus({ preventScroll: true });
+    }
+  }
+
+  function blurReaderFocus() {
+    const active = state.shadow?.activeElement;
+    if (active && typeof active.blur === "function") {
+      active.blur();
+    }
+  }
+
+  function queueProgressSave(delay = 160) {
+    window.clearTimeout(state.saveTimer);
+    state.saveTimer = window.setTimeout(() => {
+      snapScrollToLine();
+      persistProgress(state.scrollRatio).catch(() => {});
+    }, delay);
+  }
+
   function scheduleProgressSave() {
     if (state.syncingProgress || state.isSnappingScroll) {
       return;
     }
     state.scrollRatio = getScrollRatio();
     updateProgressUI();
-    window.clearTimeout(state.saveTimer);
-    state.saveTimer = window.setTimeout(() => {
-      snapScrollToLine();
-      persistProgress(state.scrollRatio).catch(() => {});
-    }, 170);
+    queueProgressSave(170);
   }
 
   function showNotice(message) {
@@ -1020,7 +1051,7 @@
     }
     state.syncingProgress = true;
     renderChapter(state.scrollRatio);
-    state.reader.focus({ preventScroll: true });
+    focusReadingPage();
     window.setTimeout(() => {
       if (!state.isOpen) {
         state.syncingProgress = false;
@@ -1061,6 +1092,7 @@
     const wasOpen = state.isOpen;
     const ratio = wasOpen ? getScrollRatio() : state.scrollRatio;
     state.isOpen = false;
+    blurReaderFocus();
     state.syncingProgress = true;
     window.clearTimeout(state.saveTimer);
     syncVisualState();
@@ -1080,6 +1112,7 @@
       return;
     }
     const ratio = getScrollRatio();
+    blurReaderFocus();
     state.settings = normalizeSettings({ ...state.settings, minimized: true });
     applySettings();
     persistProgress(ratio).catch(() => {});
@@ -1098,7 +1131,7 @@
     applySettings();
     state.syncingProgress = true;
     renderChapter(state.scrollRatio);
-    state.reader.focus({ preventScroll: true });
+    focusReadingPage();
     window.setTimeout(() => {
       if (!state.isOpen || state.settings.minimized) {
         state.syncingProgress = false;
@@ -1115,20 +1148,27 @@
   }
 
   async function changeChapter(offset, fromScroll = false) {
-    if (!state.book) {
-      return;
+    if (!state.book || state.chapterTurnBusy) {
+      return false;
     }
     const nextIndex = state.chapterIndex + offset;
     if (nextIndex < 0 || nextIndex >= state.book.chapters.length) {
-      return;
+      return false;
     }
-
-    state.scrollRatio = getScrollRatio();
-    await persistProgress().catch(() => {});
-    state.chapterIndex = nextIndex;
-    state.scrollRatio = fromScroll && offset < 0 ? 1 : 0;
-    renderChapter(state.scrollRatio);
-    persistProgress(state.scrollRatio).catch(() => {});
+    state.chapterTurnBusy = true;
+    try {
+      state.scrollRatio = getScrollRatio();
+      await persistProgress().catch(() => {});
+      state.chapterIndex = nextIndex;
+      state.scrollRatio = fromScroll && offset < 0 ? 1 : 0;
+      renderChapter(state.scrollRatio);
+      persistProgress(state.scrollRatio).catch(() => {});
+      return true;
+    } finally {
+      window.setTimeout(() => {
+        state.chapterTurnBusy = false;
+      }, 140);
+    }
   }
 
   function handleReaderWheel(event) {
@@ -1172,6 +1212,168 @@
     }
     state.lastChapterTurnAt = now;
     changeChapter(direction, true).catch(() => {});
+  }
+
+  function classifyKeyboardTarget(event) {
+    const path = typeof event.composedPath === "function" ? event.composedPath() : [event.target];
+    const editableSelector = "input, textarea, select, [contenteditable]:not([contenteditable='false']), [role='textbox'], [role='searchbox'], [role='combobox'], [role='slider'], [role='spinbutton']";
+    const controlSelector = "video, audio, [role='listbox'], [role='menu'], [role='menuitem'], [role='tab']";
+    const activationSelector = "button, a[href], summary, [role='button'], [role='link']";
+    for (const node of path) {
+      if (!(node instanceof Element)) {
+        continue;
+      }
+      if (node === document.body || node === document.documentElement) {
+        break;
+      }
+      if (node.matches(editableSelector) || node.closest(editableSelector)) {
+        return "editable";
+      }
+      if (node.matches(controlSelector) || node.closest(controlSelector)) {
+        return "control";
+      }
+      if (node.matches(activationSelector) || node.closest(activationSelector)) {
+        return "activation";
+      }
+    }
+    return "reading";
+  }
+
+  function getReaderKeyboardAction(event) {
+    const isSpace = event.key === " " || event.key === "Spacebar" || event.code === "Space";
+    const targetKind = classifyKeyboardTarget(event);
+    if (targetKind === "editable" || targetKind === "control") {
+      return "";
+    }
+    if (targetKind === "activation" && isSpace) {
+      return "";
+    }
+    if (isSpace) {
+      return event.shiftKey ? "page-up" : "page-down";
+    }
+    if (event.key === "PageDown") {
+      return "page-down";
+    }
+    if (event.key === "PageUp") {
+      return "page-up";
+    }
+    if (event.shiftKey) {
+      return "";
+    }
+    if (event.key === "ArrowDown") {
+      return "line-down";
+    }
+    if (event.key === "ArrowUp") {
+      return "line-up";
+    }
+    if (event.key === "Home") {
+      return "chapter-start";
+    }
+    if (event.key === "End") {
+      return "chapter-end";
+    }
+    return "";
+  }
+
+  function scrollReadingPageTo(targetTop) {
+    const metrics = fitPageToLines();
+    if (!metrics.page || metrics.page.clientHeight <= 0) {
+      return;
+    }
+    const target = Math.min(metrics.maxScroll, Math.max(0, targetTop));
+    if (Math.abs(metrics.page.scrollTop - target) > 0.5) {
+      metrics.page.scrollTop = target;
+    }
+    snapScrollToLine();
+    queueProgressSave(150);
+  }
+
+  function performKeyboardScroll(action) {
+    if (state.chapterTurnBusy) {
+      return;
+    }
+    const metrics = fitPageToLines();
+    if (!metrics.page || metrics.page.clientHeight <= 0 || !state.book) {
+      return;
+    }
+    const lineHeight = metrics.lineHeight > 0 ? metrics.lineHeight : 24;
+    const scrollTop = metrics.page.scrollTop;
+    const maxScroll = metrics.maxScroll;
+    const atTop = scrollTop <= 0.5;
+    const atBottom = maxScroll - scrollTop <= 2;
+
+    if (action === "line-down" || action === "page-down") {
+      if (atBottom) {
+        turnChapterFromKeyboard(1, true);
+        return;
+      }
+    } else if (action === "line-up" || action === "page-up") {
+      if (atTop) {
+        turnChapterFromKeyboard(-1, true);
+        return;
+      }
+    } else if (action === "chapter-start") {
+      scrollReadingPageTo(0);
+      return;
+    } else if (action === "chapter-end") {
+      scrollReadingPageTo(maxScroll);
+      return;
+    }
+
+    const visibleLines = Math.max(1, Math.round(metrics.page.clientHeight / lineHeight));
+    const pageLines = Math.max(1, visibleLines - 1);
+    let deltaLines = 0;
+    if (action === "line-down") {
+      deltaLines = 1;
+    } else if (action === "line-up") {
+      deltaLines = -1;
+    } else if (action === "page-down") {
+      deltaLines = pageLines;
+    } else if (action === "page-up") {
+      deltaLines = -pageLines;
+    }
+    if (!deltaLines) {
+      return;
+    }
+
+    let target = scrollTop + deltaLines * lineHeight;
+    if (target >= maxScroll - 0.5) {
+      target = maxScroll;
+    } else if (target <= 0.5) {
+      target = 0;
+    } else {
+      target = Math.round(target / lineHeight) * lineHeight;
+    }
+    scrollReadingPageTo(target);
+  }
+
+  function turnChapterFromKeyboard(offset, fromScroll) {
+    if (!state.book || state.chapterTurnBusy) {
+      return;
+    }
+    const nextIndex = state.chapterIndex + offset;
+    if (nextIndex < 0 || nextIndex >= state.book.chapters.length) {
+      return;
+    }
+    state.lastChapterTurnAt = Date.now();
+    changeChapter(offset, fromScroll).catch(() => {});
+  }
+
+  function handleReaderKeydown(event) {
+    if (!state.isOpen || state.settings.enabled === false || state.settings.minimized || !state.book) {
+      return;
+    }
+    if (event.defaultPrevented || event.isComposing || event.ctrlKey || event.metaKey || event.altKey) {
+      return;
+    }
+    const action = getReaderKeyboardAction(event);
+    if (!action) {
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    event.stopImmediatePropagation();
+    performKeyboardScroll(action);
   }
 
   async function toggleMode() {
@@ -1426,6 +1628,7 @@
   }
 
   function bindReaderEvents() {
+    window.addEventListener("keydown", handleReaderKeydown, true);
     state.reader.addEventListener("click", (event) => {
       const button = event.target.closest("[data-action]");
       if (!button) {
